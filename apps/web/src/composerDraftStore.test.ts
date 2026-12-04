@@ -286,6 +286,40 @@ describe("composerDraftStore addImages", () => {
     expect(draft?.images.map((image) => image.id)).toEqual(["img-a", "img-c"]);
     expect(revokeSpy).toHaveBeenCalledWith("blob:b");
   });
+
+  it("replaces an edited image's bytes in place and drops its stale persisted copy", () => {
+    const store = useComposerDraftStore.getState();
+    const first = makeImage({ id: "first", previewUrl: "blob:first" });
+    const second = makeImage({ id: "second", previewUrl: "blob:second", sizeBytes: 6 });
+    store.addImages(threadRef, [first, second]);
+    const threadKey = threadKeyFor(threadId, TEST_ENVIRONMENT_ID);
+    useComposerDraftStore.setState((state) => ({
+      draftsByThreadKey: {
+        ...state.draftsByThreadKey,
+        [threadKey]: {
+          ...state.draftsByThreadKey[threadKey]!,
+          persistedAttachments: [first, second].map(({ id, name, mimeType, sizeBytes }) => ({
+            id,
+            name,
+            mimeType,
+            sizeBytes,
+            dataUrl: `data:${mimeType};base64,AA==`,
+          })),
+        },
+      },
+    }));
+    const edited = new File([new Uint8Array(12).fill(3)], "second.png", { type: "image/png" });
+
+    expect(store.replaceImageFile(threadRef, "second", edited)).toBe(true);
+
+    const draft = store.getComposerDraft(threadRef);
+    expect(draft?.images.map((image) => image.id)).toEqual(["first", "second"]);
+    expect(draft?.images[1]).toMatchObject({ file: edited, sizeBytes: 12 });
+    expect(draft?.images[1]?.previewUrl).not.toBe("blob:second");
+    expect(draft?.persistedAttachments.map((attachment) => attachment.id)).toEqual(["first"]);
+    expect(revokeSpy).toHaveBeenCalledWith("blob:second");
+    expect(store.replaceImageFile(threadRef, "missing", edited)).toBe(false);
+  });
 });
 
 describe("composerDraftStore copied attachments", () => {
@@ -611,6 +645,31 @@ describe("composerDraftStore terminal contexts", () => {
 
     const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
     expect(draft?.terminalContexts.map((context) => context.id)).toEqual(["ctx-1"]);
+  });
+
+  it("keeps two selections of the same terminal rows that hold different text", () => {
+    const first = makeTerminalContext({
+      id: "ctx-1",
+      lineStart: 7,
+      lineEnd: 7,
+      text: "error: foo",
+    });
+    const second = makeTerminalContext({
+      id: "ctx-2",
+      lineStart: 7,
+      lineEnd: 7,
+      text: "hint: bar",
+    });
+
+    const store = useComposerDraftStore.getState();
+    expect(store.insertTerminalContext(threadRef, "", first, 0)).toBe(true);
+    expect(store.insertTerminalContext(threadRef, "", second, 1)).toBe(true);
+
+    const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(draft?.terminalContexts.map((context) => context.text)).toEqual([
+      "error: foo",
+      "hint: bar",
+    ]);
   });
 
   it("inserts terminal contexts at the requested inline prompt position", () => {
@@ -1243,29 +1302,45 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
-  it("clears stale upload metadata when retargeting a draft to another environment", () => {
-    const store = useComposerDraftStore.getState();
-    const hydratedFile: ComposerFileAttachment = {
-      ...makeFile("file-cross-environment"),
-      file: null,
-      uploadedAttachmentId: "local-environment-upload",
-      uploadEnvironmentId: TEST_ENVIRONMENT_ID,
-    };
+  it.each(["setProjectDraftThreadId", "setDraftThreadContext"] as const)(
+    "clears stale upload metadata when retargeting a draft to another environment via %s",
+    (method) => {
+      const store = useComposerDraftStore.getState();
+      const hydratedFile: ComposerFileAttachment = {
+        ...makeFile("file-cross-environment"),
+        file: null,
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      };
+      const retarget = (target: typeof projectRef) => {
+        if (method === "setProjectDraftThreadId") {
+          store.setProjectDraftThreadId(target, draftId, { threadId });
+        } else {
+          store.setDraftThreadContext(draftId, { projectRef: target });
+        }
+      };
 
-    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
-    store.addFiles(draftId, [hydratedFile]);
+      store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+      store.addFiles(draftId, [hydratedFile]);
 
-    store.setProjectDraftThreadId(remoteProjectRef, draftId, { threadId });
+      retarget(otherProjectRef);
+      expect(store.getComposerDraft(draftId)?.files[0]).toMatchObject({
+        uploadedAttachmentId: "local-environment-upload",
+        uploadEnvironmentId: TEST_ENVIRONMENT_ID,
+      });
 
-    const file = store.getComposerDraft(draftId)?.files[0];
-    expect(file).toMatchObject({
-      id: hydratedFile.id,
-      file: null,
-    });
-    expect(file?.uploadedAttachmentId).toBeUndefined();
-    expect(file?.uploadEnvironmentId).toBeUndefined();
-    expect(file && composerFileNeedsReattach(file)).toBe(true);
-  });
+      retarget(remoteProjectRef);
+
+      const file = store.getComposerDraft(draftId)?.files[0];
+      expect(file).toMatchObject({
+        id: hydratedFile.id,
+        file: null,
+      });
+      expect(file?.uploadedAttachmentId).toBeUndefined();
+      expect(file?.uploadEnvironmentId).toBeUndefined();
+      expect(file && composerFileNeedsReattach(file)).toBe(true);
+    },
+  );
 
   it("rechecks balancing when an empty draft is remapped to another project member", () => {
     const store = useComposerDraftStore.getState();
@@ -1400,6 +1475,7 @@ function modelReconciliationHarness(
   );
   const shells = createEnvironmentThreadShellAtoms({
     catalogValueAtom,
+    connectionPhaseAtom: () => Atom.make("connected" as const),
     snapshotAtom: () => visibleSnapshotAtom,
     hiddenThreadTagsAtom: () => Atom.make(null),
   });
@@ -2683,8 +2759,14 @@ describe("composerDraftStore attachment references", () => {
       uploadedAttachmentId: "p",
       uploadEnvironmentId: TEST_ENVIRONMENT_ID,
     };
-    expect(store.addFiles(threadRef, [file])).toEqual(["file-1"]);
-    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }])).toEqual([]);
+    expect(store.addFiles(threadRef, [file])).toEqual({
+      addedIds: ["file-1"],
+      committedIds: ["file-1"],
+    });
+    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }])).toEqual({
+      addedIds: [],
+      committedIds: [],
+    });
     const image = makeImage({ id: "img-1", previewUrl: "blob:img-1", name: "shot.png" });
     expect(store.addImages(threadRef, [image])).toEqual(["img-1"]);
     expect(
@@ -2729,7 +2811,7 @@ describe("composerDraftStore attachment references", () => {
         file: null,
       },
     ]);
-    const acceptedIds = store.addFiles(threadRef, [
+    const added = store.addFiles(threadRef, [
       {
         type: "file",
         id: "fresh-1",
@@ -2740,7 +2822,7 @@ describe("composerDraftStore attachment references", () => {
       },
     ]);
     const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
-    expect(acceptedIds).toEqual([]);
+    expect(added).toEqual({ addedIds: [], committedIds: ["fresh-1"] });
     expect(draft?.files.map((file) => file.id)).toEqual(["fresh-1"]);
     expect(draft?.prompt).toBe("see [notes.txt](t3-context://v1/file/file_fresh-1) ok");
   });
