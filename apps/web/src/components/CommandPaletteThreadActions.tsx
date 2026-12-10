@@ -16,6 +16,7 @@ import {
   MessageSquareIcon,
   MessageSquarePlusIcon,
   MonitorUpIcon,
+  NotebookPenIcon,
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
@@ -47,6 +48,8 @@ const ICONS: Record<string, LucideIcon> = {
   "message-square": MessageSquareIcon,
   "message-square-plus": MessageSquarePlusIcon,
   "monitor-up": MonitorUpIcon,
+  // Fork-only (custom/main).
+  "notebook-pen": NotebookPenIcon,
   pin: PinIcon,
   "pin-off": PinOffIcon,
   "refresh-cw": RefreshCwIcon,

@@ -23,6 +23,8 @@ export type ThreadActionMenuId =
   | "unsnooze"
   | GroupMenuId
   | "rename"
+  // Fork-only (custom/main).
+  | "note"
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
@@ -312,6 +314,9 @@ export function buildThreadActionMenuItems(
       disabled: state.canRename === false,
       separatorBefore: true,
     },
+    // Fork-only (custom/main): English only, so upstream's translation catalogs never conflict.
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- see above
+    { id: "note", label: "Edit note…", icon: "notebook-pen" },
     ...(state.supports.titleRegeneration
       ? [
           {

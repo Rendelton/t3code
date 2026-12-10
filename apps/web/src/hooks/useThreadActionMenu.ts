@@ -8,6 +8,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
+import { openThreadNoteDialog } from "../custom/threadNotes/threadNoteDialogStore";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -288,6 +289,10 @@ export function useThreadActionMenu(input: {
           return;
         case "rename":
           onStartRename?.();
+          return;
+        // Fork-only (custom/main).
+        case "note":
+          openThreadNoteDialog(threadRef);
           return;
         case "regenerate-title": {
           if (isRegeneratingTitle) return;
