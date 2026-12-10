@@ -63,9 +63,13 @@ import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
+import { CUSTOM_TOOL_NAMES } from "../mcp/toolkits/custom/tools.ts";
+import { ThreadNotes } from "../custom/ThreadNotes.ts";
 
 // Registration only stores tool definitions, so the handlers' services are never called.
 const toolHandlerServices = Layer.mergeAll(
+  // Fork-only (custom/main).
+  Layer.mock(ThreadNotes)({}),
   Layer.mock(AnalyticsService)({}),
   Layer.mock(AssetSigner)({}),
   Layer.mock(DeviceService)({}),
@@ -177,6 +181,8 @@ it.effect("agent context matches the committed budget", () =>
         JSON.stringify(
           mcp.tools
             // No agent in a thread is offered these, so they cost no agent any context.
+            // Fork-only (custom/main): fork tools stay out of upstream's committed totals.
+            .filter(({ tool }) => !CUSTOM_TOOL_NAMES.has(tool.name))
             .filter(({ annotations }) => {
               const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
               return (
