@@ -348,8 +348,8 @@ function SidebarThreadTooltip({
   const m = useMessages();
   return (
     <>
+      {/* Fork-only (custom/main): no title; the row itself already shows it. */}
       <ThreadHoverCard
-        title={thread.title}
         footer={
           supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
