@@ -354,6 +354,8 @@ const COMMAND_WRAPPER_FLAGS: Record<CommandWrapper, ReadonlySet<string>> = {
   ]),
 };
 
+const ANSI_C_UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
 const ANSI_C_ESCAPES: Record<string, string> = {
   a: "\u0007",
   b: "\b",
@@ -555,12 +557,22 @@ function tokenizeShellCommand(
       continue;
     }
     if (character === "\\" && quote === "$'") {
-      const byte = /^(?:x([\dA-Fa-f]{1,2})|([0-7]{1,3}))/u.exec(input.slice(index + 1, index + 4));
-      if (byte) {
-        current += String.fromCharCode(
-          Number.parseInt(byte[1] ?? byte[2]!, byte[1] ? 16 : 8) & 0xff,
+      const byteRun = /^(?:\\(?:x[\dA-Fa-f]{1,2}|[0-7]{1,3}))+/u.exec(input.slice(index));
+      if (byteRun) {
+        const bytes = Uint8Array.from(
+          byteRun[0].matchAll(/\\(?:x([\dA-Fa-f]{1,2})|([0-7]{1,3}))/gu),
+          (byte) => Number.parseInt(byte[1] ?? byte[2]!, byte[1] ? 16 : 8) & 0xff,
         );
-        index += byte[0].length;
+        current += ANSI_C_UTF8.decode(bytes);
+        index += byteRun[0].length - 1;
+        continue;
+      }
+      const unicode = /^\\(?:u([\dA-Fa-f]{1,4})|U([\dA-Fa-f]{1,8}))/u.exec(input.slice(index));
+      const codePoint = unicode ? Number.parseInt(unicode[1] ?? unicode[2]!, 16) : -1;
+      // Surrogates and values past U+10FFFF have no character to show; keep them as written.
+      if (unicode && codePoint <= 0x10ffff && (codePoint < 0xd800 || codePoint > 0xdfff)) {
+        current += String.fromCodePoint(codePoint);
+        index += unicode[0].length - 1;
         continue;
       }
       const nextCharacter = input[index + 1];
@@ -1194,6 +1206,20 @@ function transparentWrapperCommandIndex(
     if (tokens[targetIndex] === "--") targetIndex += 1;
     const target = tokens[targetIndex];
     return target && !target.startsWith("-") ? targetIndex : null;
+  }
+
+  if (wrapper === "nice") {
+    let targetIndex = index + 1;
+    while (true) {
+      const option = tokens[targetIndex];
+      if (option === "--") return tokens[targetIndex + 1] ? targetIndex + 1 : null;
+      if (!option?.startsWith("-")) return option ? targetIndex : null;
+      if (option === "-n" || option === "--adjustment") {
+        if (!/^[+-]?\d+$/u.test(tokens[targetIndex + 1] ?? "")) return null;
+        targetIndex += 2;
+      } else if (/^(?:(?:-n|--adjustment=)[+-]?|--?)\d+$/u.test(option)) targetIndex += 1;
+      else return null;
+    }
   }
 
   if (wrapper === "script") {
@@ -1922,6 +1948,7 @@ function parseCommandProgramName(
     ) {
       index += 1;
       if (tokenProgram === "time" && tokens[index] === "-p") index += 1;
+      if (tokenProgram === "time" && tokens[index] === "--") index += 1;
       if (tokens[index]?.startsWith("-")) return null;
       continue;
     }
@@ -2141,8 +2168,9 @@ export function commandHighlightLanguage(command: string): "powershell" | "shell
 }
 
 function isPowerShellScript(command: string): boolean {
+  const callOperator = /^&(?!>)\s*\S/u;
   let rest: string | null = command.trim();
-  if (/^&(?!>)\s*\S/u.test(rest)) return true;
+  if (callOperator.test(rest)) return true;
   for (let segment = 0; rest && segment < MAX_COMMAND_SEGMENTS; segment += 1) {
     const { firstCommand, remainingCommand } = splitFirstShellCommand(rest);
     const statement = firstCommand.trim();
@@ -2150,6 +2178,14 @@ function isPowerShellScript(command: string): boolean {
       /^\$(?:env|global|local|script):/iu.test(statement) ||
       /^\$[A-Za-z_]\w*\s+=/u.test(statement) ||
       isPowerShellCmdlet(statement.match(/^\S+/u)?.[0] ?? "")
+    ) {
+      return true;
+    }
+    if (
+      remainingCommand &&
+      callOperator.test(remainingCommand) &&
+      // Bash case fallthrough `;&` / `;;&` leaves `&` directly after `;`.
+      !rest.endsWith(`;${remainingCommand}`)
     ) {
       return true;
     }
