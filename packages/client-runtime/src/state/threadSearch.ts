@@ -56,8 +56,7 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
   // access order.
   const sentOpens = new Map<string, number>();
   // When this client last opened each thread, sent or not.
-  const localOpens = new Map<string, number>();
-  let localOpensVersion = 0;
+  const localOpens = new Map<EnvironmentId, Map<string, number>>();
   let lastOpenedKey: string | null = null;
   // A keystroke ranks the same shells again, so a subject is built once per shell.
   const subjects = new WeakMap<
@@ -65,17 +64,19 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
     {
       readonly projectTitle: string | null | undefined;
       readonly environmentLabel: string | null | undefined;
-      readonly opensVersion: number;
+      readonly localOpenedAt: number;
       readonly subject: ThreadSearchSubject;
     }
   >();
   return {
     claim: (environmentId, threadId, now) => {
-      const key = `${environmentId}:${threadId}`;
-      if (now > (localOpens.get(key) ?? Number.NEGATIVE_INFINITY)) {
-        localOpens.set(key, now);
-        localOpensVersion += 1;
+      let byThread = localOpens.get(environmentId);
+      if (byThread === undefined) {
+        byThread = new Map();
+        localOpens.set(environmentId, byThread);
       }
+      if (now > (byThread.get(threadId) ?? Number.NEGATIVE_INFINITY)) byThread.set(threadId, now);
+      const key = `${environmentId}:${threadId}`;
       if (
         key === lastOpenedKey &&
         now - (sentOpens.get(key) ?? Number.NEGATIVE_INFINITY) < THREAD_OPEN_DEDUPE_MS
@@ -91,11 +92,12 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
     },
     subject: (thread, projectTitle, environmentLabel) => {
       const cached = subjects.get(thread);
+      const localOpenedAt = localOpens.get(thread.environmentId)?.get(thread.id) ?? 0;
       if (
         cached !== undefined &&
         cached.projectTitle === projectTitle &&
         cached.environmentLabel === environmentLabel &&
-        cached.opensVersion === localOpensVersion
+        cached.localOpenedAt === localOpenedAt
       ) {
         return cached.subject;
       }
@@ -103,18 +105,13 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
         thread,
         projectTitle,
         environmentLabel,
-        localOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0,
+        localOpenedAt,
       );
-      subjects.set(thread, {
-        projectTitle,
-        environmentLabel,
-        opensVersion: localOpensVersion,
-        subject,
-      });
+      subjects.set(thread, { projectTitle, environmentLabel, localOpenedAt, subject });
       return subject;
     },
     recency: (thread) =>
-      threadRecency(thread, localOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0),
+      threadRecency(thread, localOpens.get(thread.environmentId)?.get(thread.id) ?? 0),
   };
 }
 
@@ -153,16 +150,27 @@ export interface ThreadSearchResultsState {
   }>;
 }
 
+// Pickers test one query against every title, so the last query's words are kept (long pastes are not).
+let lastTitleSearch: { readonly query: string; readonly words: ReadonlyArray<string> } | undefined;
+
+function titleQueryWords(query: string): ReadonlyArray<string> {
+  if (lastTitleSearch?.query === query) return lastTitleSearch.words;
+  // Locale-free like the server: Turkish casing would turn the folded "I" of "İ" into "ı".
+  const needle = foldSearchQuery(foldLatinDiacritics(query));
+  // An exact query ("fix sidebar") matches its words together; otherwise each word matches anywhere.
+  const words =
+    needle.length === 0 ? [] : needle.startsWith('"') ? [needle.slice(1, -1)] : needle.split(" ");
+  if (query.length <= 1024) lastTitleSearch = { query, words };
+  return words;
+}
+
 /**
  * Local title filter for pickers that also show server title search results.
  * Folds like the server search, so it keeps the older threads that search returned.
  */
 export function threadTitleMatchesQuery(title: string, query: string): boolean {
-  // Locale-free like the server: Turkish casing would turn the folded "I" of "İ" into "ı".
-  const needle = foldSearchQuery(foldLatinDiacritics(query));
-  if (needle.length === 0) return true;
-  // An exact query ("fix sidebar") matches its words together; otherwise each word matches anywhere.
-  const words = needle.startsWith('"') ? [needle.slice(1, -1)] : needle.split(" ");
+  const words = titleQueryWords(query);
+  if (words.length === 0) return true;
   const folded = foldWords(foldLatinDiacritics(title));
   return words.every((word) => folded.includes(word));
 }
