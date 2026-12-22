@@ -136,7 +136,37 @@ describe("Pi orchestration prompt section", () => {
   });
 });
 
-describe("Pi image media types", () => {
+describe("Pi replay context", () => {
+  it("keeps a failed malformed function out of retries without changing the saved turn", async () => {
+    const context = (await loadHooks()).get("context") as (
+      event: { messages: unknown[] },
+      ctx: { model: { api: string } },
+    ) => { messages: unknown[] } | undefined;
+    const name = 'write": "/tmp/repair.py", "content": "' + "x".repeat(423);
+    const bad = { type: "toolCall", id: "bad", name, arguments: {} };
+    const good = { ...bad, id: "good", name: "read" };
+    const assistant = { role: "assistant", stopReason: "length", content: [bad, good] };
+    const failed = { role: "toolResult", toolCallId: bad.id, toolName: name, isError: true };
+    const result = { ...failed, toolCallId: good.id, toolName: good.name };
+    const followup = { role: "user", content: "Continue" };
+    const messages = [assistant, failed, result, followup];
+    const ctx = { model: { api: "openai-completions" } };
+    const replay = context({ messages }, ctx)!;
+    assert.deepEqual(replay.messages, [
+      {
+        ...assistant,
+        content: [
+          { type: "text", text: "A tool call failed because its function name was malformed." },
+          good,
+        ],
+      },
+      result,
+      followup,
+    ]);
+    assert.deepEqual(assistant.content, [bad, good]);
+    assert.isUndefined(context(replay, ctx));
+  });
+
   it("relabels a mislabelled image already in history before each model call", async () => {
     const handlers = (await loadHooks()) as Map<
       string,

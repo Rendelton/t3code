@@ -522,23 +522,51 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       return "image/webp";
     return undefined;
   };
-  pi.on("context", (event) => {
+  pi.on("context", (event, ctx) => {
+    // Pi records even rejected calls. A malformed name can make the server
+    // reject every subsequent request, including after compaction.
+    const rejected = new Set<string>();
+    if (ctx?.model?.api === "openai-completions") {
+      for (const message of event.messages) {
+        if (
+          message.role === "toolResult" &&
+          message.isError &&
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(message.toolName)
+        ) {
+          rejected.add(message.toolCallId);
+        }
+      }
+    }
     let changed = false;
     const messages = event.messages.map((message) => {
       const content = (message as { content?: unknown }).content;
       if (!Array.isArray(content)) return message;
-      let relabelled = false;
+      let modified = false;
       const next = content.map((block) => {
+        if (block?.type === "toolCall" && rejected.has(block.id)) {
+          modified = true;
+          return {
+            type: "text",
+            text: "A tool call failed because its function name was malformed.",
+          };
+        }
         if (block?.type !== "image" || typeof block.data !== "string") return block;
         const mimeType = imageMimeType(block.data);
         if (mimeType === undefined || mimeType === block.mimeType) return block;
-        relabelled = true;
+        modified = true;
         return { ...block, mimeType };
       });
-      if (!relabelled) return message;
+      if (!modified) return message;
       changed = true;
       return { ...message, content: next };
     });
+    if (rejected.size > 0) {
+      return {
+        messages: messages.filter(
+          (message) => message.role !== "toolResult" || !rejected.has(message.toolCallId),
+        ),
+      };
+    }
     if (changed) return { messages };
   });
 
