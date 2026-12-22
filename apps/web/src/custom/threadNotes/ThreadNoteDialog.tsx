@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- Fork-only (custom/main) copy stays English so upstream's translation catalogs never conflict. */
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { type ScopedThreadRef, THREAD_NOTE_MAX_LENGTH } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
@@ -23,7 +24,6 @@ import { useQuietThreadShell } from "~/state/entities";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
 
 import {
   closeThreadNoteDialog as close,
@@ -128,7 +128,7 @@ function ThreadNoteDialog({ threadRef }: { threadRef: ScopedThreadRef }) {
             ) : saved ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 Updated{" "}
-                {formatRelativeTimeLabel(saved.updatedAt, Date.parse(`${nowMinute}:00.000Z`), m)}
+                {formatRelativeTimeLabel(saved.updatedAt, m, Date.parse(`${nowMinute}:00.000Z`))}
               </p>
             ) : null}
           </DialogPanel>
